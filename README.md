@@ -71,6 +71,42 @@ ExecutionTrace. Rendering never re-executes the VM.
 | `story` | Spec-driven labeled entities + caption bar |
 | `cinematic` | Glow + interpolation + trails + persistence |
 
+## Trazas foráneas: ver ejecuciones de REA
+
+FLOW dibuja cualquier `ExecutionTrace` que cumpla su contrato, aunque no lo
+haya producido su VM. REA (fork DannyBaanks/rea) lo usa como lupa de
+ingeniería inversa: su tool MCP `export_flow_trace` ejecuta un programa
+Malbolge en su motor acotado y escribe la traza en formato FLOW.
+
+```
+programa.mal → REA export_flow_trace → trace.json (engine=REA) → flow render → GIF
+```
+
+| Ejecución observada por REA | En FLOW |
+|-----------------------------|---------|
+| memoria de 59049 palabras | arena row-major, ancho potencia de 3 (9..243) |
+| puntero de código C / de datos D | partículas pid 0 / pid 1 |
+| cada paso (opcode) | `INSTRUCTION_EXECUTED` |
+| acumulador A | `STATE_CHANGE` |
+| cada escritura de memoria | `FIELD_WRITE` (`value_before`, `value`) |
+| halt | `PARTICLE_DEATH` |
+
+```bash
+flow validate hello.flow-trace.json      # OK: trace valido (foraneo, engine=REA producer=rea ...)
+flow render hello.flow-trace.json --profile heatmap --heat-scale log --scale 3 -o heat
+flow render hello.flow-trace.json --profile trails --scale 3 -o trails
+```
+
+Contrato de una traza foránea (`flow/runtime/foreign.py`): `metadata.engine`
+distinto de `FLOW`, `metadata.source` con `producer` y `artifact.sha256`,
+`metadata.config.image_size`, solo tipos de evento semánticos conocidos con su
+payload completo y coordenadas dentro de la arena. `validate` y `render`
+**rechazan** una traza foránea que no lo cumpla; `replay` siempre la rechaza
+(no hay programa FLOW que re-ejecutar: se reproduce con la herramienta que la
+produjo). `--heat-scale log` hace legibles conteos con colas largas, como los
+de una memoria Malbolge; el default (`linear`) deja los renders existentes
+byte a byte iguales.
+
 ## Determinismo
 
 - `--seed` controla `RAND` (instr 22). Mismo programa + misma seed = trace **idéntico**.
@@ -92,7 +128,8 @@ ExecutionTrace. Rendering never re-executes the VM.
 python -m pytest tests/ -v
 ```
 
-42 tests: 8 unitarios del VM + 8 de determinismo M1 + 8 de render M2 + 18 de perfiles M3.
+Cubren VM, determinismo (M1), render (M2), perfiles (M3) y trazas foráneas de
+REA (`tests/test_foreign.py`, fixture real en `tests/fixtures/`).
 
 ## Ejemplos incluidos
 

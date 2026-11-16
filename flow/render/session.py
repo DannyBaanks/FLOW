@@ -22,6 +22,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from flow.render.draw import (
     TraceScene,
+    _as_trace,
     draw_cells,
     draw_deaths,
     draw_particles,
@@ -157,10 +158,7 @@ def render_session_gif(
     The session story types ~fps_factor characters per animation frame,
     so the typing finishes while the arena keeps animating.
     """
-    if hasattr(trace, "to_dict"):
-        trace_dict = trace.to_dict()
-    else:
-        trace_dict = trace
+    trace_dict = _as_trace(trace)  # ExecutionTrace | dict | path, like the other renderers
     scene = TraceScene.from_trace(trace_dict)
     script = SessionScript(trace_dict, program_name)
 

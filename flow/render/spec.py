@@ -40,7 +40,11 @@ KNOWN_EVENT_TYPES = frozenset({
 
 _TOP_KEYS = {"schema_version", "profile", "scale", "duration_ms", "max_frames",
              "interpolate", "persistence_frames", "trail_length",
-             "entities", "layout", "event_styles", "timing"}
+             "entities", "layout", "event_styles", "timing", "heat_scale"}
+
+# How the heatmap maps cell counts to color. "log" keeps heavy-tailed counts
+# (e.g. Malbolge memory traces from REA) readable; "linear" is the original.
+HEAT_SCALES = ("linear", "log")
 
 _LAYOUT_KEYS = {"canvas", "radius", "center", "arena_scale"}
 _TIMING_KEYS = {"lead_in_frames", "lead_out_frames", "frames_per_event"}
@@ -78,6 +82,7 @@ class RenderSpec:
     layout: dict[str, Any] = field(default_factory=dict)
     event_styles: dict[str, dict[str, Any]] = field(default_factory=dict)
     timing: dict[str, Any] = field(default_factory=dict)
+    heat_scale: str = "linear"         # heatmap color mapping (presentational)
 
     # -- construction / validation -------------------------------------
     @classmethod
@@ -138,6 +143,11 @@ class RenderSpec:
                 raise SpecError(
                     f"event_styles[{ev_type!r}] references unknown entity {ent!r}")
 
+        heat_scale = raw.get("heat_scale", "linear")
+        if heat_scale not in HEAT_SCALES:
+            raise SpecError(
+                f"unknown heat_scale: {heat_scale!r} (allowed: {list(HEAT_SCALES)})")
+
         return cls(
             profile=profile,
             scale=int(raw.get("scale", 6)),
@@ -147,6 +157,7 @@ class RenderSpec:
             persistence_frames=max(1, int(raw.get("persistence_frames", 8))),
             trail_length=max(0, int(raw.get("trail_length", 14))),
             entities=entities, layout=layout, event_styles=styles, timing=timing,
+            heat_scale=heat_scale,
         )
 
     @classmethod
@@ -180,4 +191,5 @@ class RenderSpec:
             "layout": self.layout,
             "event_styles": self.event_styles,
             "timing": self.timing,
+            "heat_scale": self.heat_scale,
         }

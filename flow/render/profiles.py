@@ -76,6 +76,14 @@ def _build_frame_plan(ticks: list[int], spec: RenderSpec) -> list[tuple[int, flo
     """
     if len(ticks) <= 1:
         return [(0, 0.0)]
+    if len(ticks) > spec.max_frames:
+        # More real ticks than frames: sample evenly, keeping the first and
+        # the final state; no interpolation is possible between kept ticks.
+        n = max(1, spec.max_frames)
+        if n == 1:
+            return [(len(ticks) - 1, 0.0)]
+        last = len(ticks) - 1
+        return [(round(j * last / (n - 1)), 0.0) for j in range(n)]
     interp = spec.interpolate
     total = (len(ticks) - 1) * interp + 1
     if total > spec.max_frames:
@@ -123,15 +131,33 @@ def _is_persistent_event(ev_type: str) -> bool:
                        "INSTRUCTION_EXECUTED", "FIELD_WRITE"}
 
 # ── Drawing helpers ─────────────────────────────────────────────────
+_GRID_CACHE: dict[tuple, Image.Image] = {}
+
+
 def _draw_grid(canvas: Image.Image, scene: TraceScene, scale: int) -> ImageDraw.ImageDraw:
-    draw = ImageDraw.Draw(canvas)
-    for gy in range(scene.height):
-        for gx in range(scene.width):
-            if (gx + gy) % 2 == 0:
-                draw.rectangle(
-                    [gx * scale, gy * scale, gx * scale + scale - 1, gy * scale + scale - 1],
-                    fill=GRID)
-    return draw
+    """Checkerboard over a plain background canvas.
+
+    The checkerboard is drawn once per (arena, scale, background) and pasted,
+    so large arenas (e.g. 243x243 memory maps) do not redraw tens of
+    thousands of cells per frame. Pixels are identical to drawing in place.
+    """
+    key = (scene.width, scene.height, scale, canvas.size, canvas.mode,
+           canvas.getpixel((0, 0)))
+    grid = _GRID_CACHE.get(key)
+    if grid is None:
+        grid = canvas.copy()
+        gdraw = ImageDraw.Draw(grid)
+        for gy in range(scene.height):
+            for gx in range(scene.width):
+                if (gx + gy) % 2 == 0:
+                    gdraw.rectangle(
+                        [gx * scale, gy * scale, gx * scale + scale - 1, gy * scale + scale - 1],
+                        fill=GRID)
+        if len(_GRID_CACHE) > 16:
+            _GRID_CACHE.clear()
+        _GRID_CACHE[key] = grid
+    canvas.paste(grid)
+    return ImageDraw.Draw(canvas)
 
 def _draw_glow_circle(draw: ImageDraw.ImageDraw, cx: float, cy: float,
                        radius: float, color: tuple, intensity: float = 0.35):
@@ -272,11 +298,13 @@ def _render_heatmap(scene: TraceScene, spec: RenderSpec, trace: dict,
                 heat[(cx, cy)] = heat.get((cx, cy), 0) + 1
     max_heat = max(heat.values()) if heat else 1
 
-    # cumulative heatmap per tick index
+    # cumulative heatmap per tick index (snapshots only where a frame needs one)
     cum_heat: dict[int, dict[tuple[int, int], int]] = {}
     running: dict[tuple[int, int], int] = {}
+    needed = {ti for ti, _frac in plan}
+    ebk = _events_by_tick(trace)
     for ti, t in enumerate(ticks):
-        for ev in _events_by_tick(trace).get(t, []):
+        for ev in ebk.get(t, []):
             payload = ev.get("payload", {})
             for key in ("x", "x_to"):
                 if key in payload:
@@ -284,7 +312,8 @@ def _render_heatmap(scene: TraceScene, spec: RenderSpec, trace: dict,
                     if yk in payload:
                         cell = (int(payload[key]), int(payload[yk]))
                         running[cell] = running.get(cell, 0) + 1
-        cum_heat[ti] = dict(running)
+        if ti in needed:
+            cum_heat[ti] = dict(running)
 
     frames: list[Image.Image] = []
     for ti, frac in plan:
@@ -294,7 +323,10 @@ def _render_heatmap(scene: TraceScene, spec: RenderSpec, trace: dict,
 
         # heatmap cells
         for (x, y), count in ch.items():
-            ratio = count / max_heat
+            if spec.heat_scale == "log":
+                ratio = math.log1p(count) / math.log1p(max_heat)
+            else:
+                ratio = count / max_heat
             c = _heat_color(ratio)
             draw.rectangle([x * sc, y * sc, x * sc + sc - 1, y * sc + sc - 1], fill=c)
 

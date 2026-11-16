@@ -5,8 +5,8 @@ Subcomandos:
   run       -> ejecuta y guarda trace.json (+ outputs legacy)
   replay    -> re-ejecuta mismo programa+seed+config y verifica igualdad
   trace-diff -> compara dos trace.json (proyeccion semantica)
-  validate  -> valida schema de trace
-  (render sera M2)
+  validate  -> valida schema de trace (FLOW o foraneo, p.ej. REA)
+  render    -> dibuja un trace (M2/M3); acepta traces foraneos validos
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 import flow.core as flow_core
-from flow.runtime import flow_trace
+from flow.runtime import flow_trace, foreign
 
 ENGINE_VERSION = "flow-0.1+cli-1"
 
@@ -57,10 +57,15 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_replay(args: argparse.Namespace) -> int:
     """Re-ejecuta el mismo programa con misma seed+config y verifica trace."""
-    p_hash = flow_trace.program_hash(args.image)
     # extraer metadata del trace original para comparar config exacta
     with open(args.trace, encoding="utf-8") as f:
         orig = json.load(f)
+    if foreign.is_foreign(orig):
+        check = foreign.validate_trace(orig)
+        print(f"DENY: trace foraneo ({foreign.describe_source(check)}): "
+              "no hay programa FLOW que re-ejecutar; reproducelo con la "
+              "herramienta que lo produjo", file=sys.stderr)
+        return 2
     seed = orig.get("metadata", {}).get("seed")
     if seed is None and args.seed is not None:
         seed = args.seed
@@ -97,28 +102,19 @@ def cmd_diff(args: argparse.Namespace) -> int:
 def cmd_validate(args: argparse.Namespace) -> int:
     with open(args.trace, encoding="utf-8") as f:
         data = json.load(f)
-    # Schema basico
-    required = ("metadata", "ticks", "events")
-    for r in required:
-        if r not in data:
-            print(f"FAIL: falta {r} en trace")
-            return 1
-    # eventos ordenados por tick non-decreasing
+    check = foreign.validate_trace(data)
+    for w in check.warnings:
+        print(f"WARN: {w}")
+    if not check.ok:
+        for e in check.errors[:20]:
+            print(f"FAIL: {e}")
+        if len(check.errors) > 20:
+            print(f"FAIL: ... {len(check.errors) - 20} errores mas")
+        return 1
     events = data.get("events", [])
-    last_tick = -1
-    for ev in events:
-        t = ev.get("tick", 0)
-        if t < last_tick:
-            print(f"FAIL: eventos fuera de orden en tick {t} < {last_tick}")
-            return 1
-        last_tick = t
-    # metadata campos criticos
-    meta = data.get("metadata", {})
-    for k in ("engine_version", "program_sha256", "seed"):
-        if k not in meta:
-            print(f"WARN: metadata falta {k}")
-    # conteos
-    print(f"OK: trace valido — {len(events)} eventos, {len(data.get('ticks', []))} ticks")
+    kind = f"foraneo, {foreign.describe_source(check)}" if check.foreign else "FLOW"
+    print(f"OK: trace valido ({kind}) — {len(events)} eventos, "
+          f"{len(data.get('ticks', []))} ticks")
     return 0
 
 
@@ -173,6 +169,18 @@ def cmd_render(args: argparse.Namespace) -> int:
     from flow.render.spec import RenderSpec
     from flow.render.profiles import render_profile
 
+    # Un trace foraneo se dibuja igual, pero solo si cumple su contrato:
+    # nunca se renderiza evidencia ajena incompleta o fuera de la arena.
+    data = foreign.load_trace(args.trace)
+    if foreign.is_foreign(data):
+        check = foreign.validate_trace(data)
+        if not check.ok:
+            print(f"DENY: trace foraneo invalido ({check.errors[0]}); "
+                  "corre `flow validate` para la lista completa", file=sys.stderr)
+            return 2
+        print(f"Trace foraneo: {foreign.describe_source(check)}")
+        args.trace = data
+
     # ── new: profile-based rendering (FASE 3) ────────────────────
     if args.profile:
         spec: RenderSpec
@@ -186,6 +194,8 @@ def cmd_render(args: argparse.Namespace) -> int:
         spec.scale = args.scale
         spec.duration_ms = args.duration
         spec.max_frames = args.max_frames
+        if args.heat_scale is not None:
+            spec.heat_scale = args.heat_scale
         out = Path(args.output).with_suffix(".gif")
         render_profile(args.trace, out, spec, program_name=args.program)
         print(f"Profile {args.profile} -> {out}")
@@ -198,7 +208,6 @@ def cmd_render(args: argparse.Namespace) -> int:
             args.trace,
             out,
             program_name=args.program,
-            layout=args.layout,
             scale=args.scale,
             max_frames=args.max_frames,
             duration_ms=args.duration,
@@ -277,6 +286,8 @@ def main() -> int:
     p_render.add_argument("--scale", type=int, default=6)
     p_render.add_argument("--duration", type=int, default=85, help="ms por frame (gif/session)")
     p_render.add_argument("--max-frames", type=int, default=220, help="frames max (gif/session)")
+    p_render.add_argument("--heat-scale", choices=["linear", "log"], default=None,
+        help="heatmap: mapeo de conteos a color (log para trazas con colas largas, p.ej. REA)")
     p_render.add_argument("--program", default="vortex.png", help="nombre del programa (solo session)")
     p_render.add_argument("--output", "-o", default="flow_render", help="Ruta salida")
     p_render.set_defaults(func=cmd_render)

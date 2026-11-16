@@ -126,17 +126,28 @@ class TraceScene:
         return [m for t, m in self.moves.items() if t <= tick for m in m]
 
 
+_ARENA_CACHE: dict[tuple[int, int, int], Image.Image] = {}
+
+
 def new_arena(scene: TraceScene, scale: int) -> tuple[Image.Image, ImageDraw.ImageDraw]:
-    canvas = Image.new("RGB", (scene.width * scale, scene.height * scale), BG)
-    draw = ImageDraw.Draw(canvas)
-    for gy in range(scene.height):
-        for gx in range(scene.width):
-            if (gx + gy) % 2 == 0:
-                draw.rectangle(
-                    [gx * scale, gy * scale, gx * scale + scale - 1, gy * scale + scale - 1],
-                    fill=GRID,
-                )
-    return canvas, draw
+    """Fresh checkerboard arena; the board is drawn once per size and copied."""
+    key = (scene.width, scene.height, scale)
+    base = _ARENA_CACHE.get(key)
+    if base is None:
+        base = Image.new("RGB", (scene.width * scale, scene.height * scale), BG)
+        draw = ImageDraw.Draw(base)
+        for gy in range(scene.height):
+            for gx in range(scene.width):
+                if (gx + gy) % 2 == 0:
+                    draw.rectangle(
+                        [gx * scale, gy * scale, gx * scale + scale - 1, gy * scale + scale - 1],
+                        fill=GRID,
+                    )
+        if len(_ARENA_CACHE) > 16:
+            _ARENA_CACHE.clear()
+        _ARENA_CACHE[key] = base
+    canvas = base.copy()
+    return canvas, ImageDraw.Draw(canvas)
 
 
 def draw_cells(
